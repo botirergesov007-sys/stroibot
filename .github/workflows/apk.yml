@@ -168,7 +168,8 @@ jobs:
               int w, h, stride, lead;
               ByteBuffer buf;
               float prevX = -1;
-              long prevT, readyAt;
+              long prevT, readyAt, statusAt;
+              int taps;
 
               @Override public IBinder onBind(Intent i) { return null; }
 
@@ -177,13 +178,7 @@ jobs:
                   if (projection != null) return START_NOT_STICKY;
                   getSystemService(NotificationManager.class).createNotificationChannel(
                       new NotificationChannel("bot", "Bot", NotificationManager.IMPORTANCE_LOW));
-                  PendingIntent stop = PendingIntent.getService(this, 0,
-                      new Intent(this, CaptureService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-                  startForeground(1, new Notification.Builder(this, "bot")
-                      .setContentTitle("Stroi Bot істеп тұр")
-                      .setContentText("Тоқтату үшін басыңыз")
-                      .setSmallIcon(android.R.drawable.ic_media_play)
-                      .setContentIntent(stop).build());
+                  startForeground(1, note("Stroi Bot істеп тұр"));
 
                   lead = i.getIntExtra("lead", 250);
                   DisplayMetrics m = new DisplayMetrics();
@@ -238,19 +233,26 @@ jobs:
                   buf = img.getPlanes()[0].getBuffer();
                   stride = img.getPlanes()[0].getRowStride();
 
-                  // Сары «СТРОЙ» батырмасы көрінбесе, ештеңе баспайды
-                  float bx = w * 0.62f, by = h * 0.95f;
-                  int[] b = pixel((int) bx, (int) by);
-                  if (b[0] < 170 || b[1] < 110 || b[2] > 110) { prevX = -1; return; }
+                  // Сары «СТРОЙ» батырмасын төменнен жоғары қарай іздейді
+                  float bx = w * 0.62f, by = -1;
+                  int run = 0;
+                  for (int y = h - 2; y > h * 0.6f; y -= 2) {
+                      int[] p = pixel((int) bx, y);
+                      if (p[0] > 170 && p[1] > 100 && p[2] < 110) {
+                          if (++run >= 10) { by = y + 8; break; }
+                      } else run = 0;
+                  }
+                  if (by < 0) { prevX = -1; status("СТРОЙ батырмасы табылмады", now); return; }
 
-                  float x = center(0.20f);
+                  float x = center(0.18f);
                   if (x >= 0 && prevX >= 0 && now > prevT) {
-                      float target = center(0.63f);
+                      float target = center((by - w * 0.59f) / h);
                       if (target < 0) target = w / 2f;
                       float future = x + (x - prevX) / (now - prevT) * lead;
                       TapService tap = TapService.me;
-                      if (tap != null && Math.abs(future - target) < 30f * w / 1080) {
+                      if (tap != null && Math.abs(future - target) < 40f * w / 1080) {
                           tap.tap(bx, by);
+                          taps++;
                           readyAt = now + 1800;
                           prevX = -1;
                           return;
@@ -258,6 +260,26 @@ jobs:
                   }
                   prevX = x;
                   prevT = now;
+                  if (TapService.me == null) status("Accessibility өшіп тұр", now);
+                  else if (x < 0) status("Шайқалған үй табылмады", now);
+                  else status("Бақылап тұр. Басылды: " + taps, now);
+              }
+
+              void status(String text, long now) {
+                  if (now - statusAt < 1000) return;
+                  statusAt = now;
+                  getSystemService(NotificationManager.class).notify(1, note(text));
+              }
+
+              Notification note(String text) {
+                  PendingIntent stop = PendingIntent.getService(this, 0,
+                      new Intent(this, CaptureService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+                  return new Notification.Builder(this, "bot")
+                      .setContentTitle(text)
+                      .setContentText("Тоқтату үшін басыңыз")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setOnlyAlertOnce(true)
+                      .setContentIntent(stop).build();
               }
 
               @Override public void onDestroy() {
