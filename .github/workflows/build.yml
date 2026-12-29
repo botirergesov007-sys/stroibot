@@ -11,6 +11,8 @@ jobs:
           mkdir -p src/kz/bot res/xml
           cat > AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kz.bot">
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
             <application android:label="San Bot">
               <activity android:name=".Main" android:exported="true">
                 <intent-filter>
@@ -18,7 +20,7 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
-              <service android:name=".Bot" android:exported="false"
+              <service android:name=".Bot" android:exported="false" android:foregroundServiceType="mediaProjection"
                   android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
                 <intent-filter>
                   <action android:name="android.accessibilityservice.AccessibilityService"/>
@@ -38,16 +40,34 @@ jobs:
           package kz.bot;
           import android.app.Activity;
           import android.content.Intent;
+          import android.media.projection.MediaProjectionManager;
           import android.os.Bundle;
           import android.provider.Settings;
-          import android.widget.Button;
+          import android.widget.*;
           public class Main extends Activity {
             protected void onCreate(Bundle s) {
               super.onCreate(s);
+              LinearLayout box = new LinearLayout(this);
+              box.setOrientation(LinearLayout.VERTICAL);
+              Button a = new Button(this);
+              a.setText("1. Ruqsat beru: San Bot");
+              a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
               Button b = new Button(this);
-              b.setText("Ruqsat beru: San Bot");
-              b.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-              setContentView(b);
+              b.setText("2. Ekrandy koru");
+              b.setOnClickListener(v -> {
+                if (Bot.me == null) Toast.makeText(this, "Aldymen 1-ruqsatty qos", Toast.LENGTH_LONG).show();
+                else startActivityForResult(((MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE))
+                    .createScreenCaptureIntent(), 1);
+              });
+              box.addView(a);
+              box.addView(b);
+              setContentView(box);
+            }
+            protected void onActivityResult(int req, int res, Intent data) {
+              if (res == RESULT_OK && Bot.me != null) {
+                Bot.me.capture(res, data);
+                moveTaskToBack(true);
+              }
             }
           }
           EOF
@@ -55,23 +75,42 @@ jobs:
           package kz.bot;
           import android.accessibilityservice.AccessibilityService;
           import android.accessibilityservice.GestureDescription;
+          import android.app.*;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
           import android.graphics.*;
+          import android.hardware.display.DisplayManager;
+          import android.media.Image;
+          import android.media.ImageReader;
+          import android.media.projection.MediaProjection;
+          import android.media.projection.MediaProjectionManager;
           import android.os.*;
+          import android.util.DisplayMetrics;
           import android.view.*;
           import android.view.accessibility.AccessibilityEvent;
           import android.widget.Button;
+          import android.widget.Toast;
 
           public class Bot extends AccessibilityService {
+            static Bot me;
             final Handler h = new Handler(Looper.getMainLooper());
             boolean on = false;
             Button button;
-            int last = 0;
+            int last = 0, prev = 0;
             long lastTap = 0;
+            MediaProjection projection;
+            ImageReader reader;
+            Bitmap frame;
 
             protected void onServiceConnected() {
+              me = this;
               button = new Button(this);
               button.setText("START");
               button.setOnClickListener(v -> {
+                if (reader == null) {
+                  Toast.makeText(this, "San Bot ashyp, 2-batyrmany bas", Toast.LENGTH_LONG).show();
+                  return;
+                }
                 on = !on;
                 last = 0;
                 button.setText(on ? "STOP" : "START");
@@ -86,21 +125,43 @@ jobs:
               ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(button, p);
             }
 
+            void capture(int res, Intent data) {
+              if (reader != null) return;
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("bot", "San Bot", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "bot")
+                  .setContentTitle("San Bot").setSmallIcon(android.R.drawable.ic_media_play).build(),
+                  ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+              DisplayMetrics d = new DisplayMetrics();
+              ((WindowManager) getSystemService(WINDOW_SERVICE)).getDefaultDisplay().getRealMetrics(d);
+              projection = ((MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE)).getMediaProjection(res, data);
+              projection.registerCallback(new MediaProjection.Callback() {
+                public void onStop() {
+                  on = false;
+                  button.setText("START");
+                  reader = null;
+                  frame = null;
+                  stopForeground(true);
+                }
+              }, h);
+              reader = ImageReader.newInstance(d.widthPixels, d.heightPixels, PixelFormat.RGBA_8888, 2);
+              projection.createVirtualDisplay("bot", d.widthPixels, d.heightPixels, d.densityDpi,
+                  DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, null);
+            }
+
             void step() {
-              if (!on) return;
-              final long t = SystemClock.uptimeMillis();
-              takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-                public void onSuccess(ScreenshotResult r) {
-                  Bitmap hw = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
-                  Bitmap full = hw.copy(Bitmap.Config.ARGB_8888, false);
-                  r.getHardwareBuffer().close();
-                  if (on) play(full);
-                  h.postAtTime(() -> step(), t + 340);
-                }
-                public void onFailure(int code) {
-                  h.postDelayed(() -> step(), 50);
-                }
-              });
+              if (!on || reader == null) return;
+              Image img = reader.acquireLatestImage();
+              if (img != null) {
+                Image.Plane plane = img.getPlanes()[0];
+                int w = plane.getRowStride() / plane.getPixelStride();
+                Bitmap raw = Bitmap.createBitmap(w, img.getHeight(), Bitmap.Config.ARGB_8888);
+                raw.copyPixelsFromBuffer(plane.getBuffer());
+                frame = Bitmap.createBitmap(raw, 0, 0, img.getWidth(), img.getHeight());
+                img.close();
+              }
+              if (frame != null) play(frame);
+              h.postDelayed(() -> step(), 16);
             }
 
             void play(Bitmap full) {
@@ -123,7 +184,11 @@ jobs:
               if (bx == 0) return;
               // Bir raundty tek bir ret basu
               int now = java.util.Objects.hash(mask, bx, by, java.util.Arrays.hashCode(want));
-              if (now == last && SystemClock.uptimeMillis() - lastTap < 2000) return;
+              boolean same = now == prev;
+              prev = now;
+              // Ekran toqtaganda gana basu (qatelespeu ushin)
+              if (!same) return;
+              if (now == last && SystemClock.uptimeMillis() - lastTap < 700) return;
               last = now;
               lastTap = SystemClock.uptimeMillis();
               Path path = new Path();
