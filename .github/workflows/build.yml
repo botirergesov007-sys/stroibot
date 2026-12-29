@@ -65,12 +65,15 @@ jobs:
             final Handler h = new Handler(Looper.getMainLooper());
             boolean on = false;
             Button button;
+            int last = 0;
+            long lastTap = 0;
 
             protected void onServiceConnected() {
               button = new Button(this);
               button.setText("START");
               button.setOnClickListener(v -> {
                 on = !on;
+                last = 0;
                 button.setText(on ? "STOP" : "START");
                 h.removeCallbacksAndMessages(null);
                 if (on) step();
@@ -106,9 +109,11 @@ jobs:
               if (want == null) return;
               int[] xs = {258, 539, 820}, ys = {1033, 1314, 1595};
               double best = 0.2;
-              int bx = 0, by = 0;
+              int bx = 0, by = 0, mask = 0, bit = 1;
               for (int y : ys) for (int x : xs) {
                 boolean[] got = shape(s, x - 90, y - 90, x + 90, y + 90, false);
+                if (got != null) mask |= bit;
+                bit <<= 1;
                 if (got == null) continue;
                 int d = 0;
                 for (int i = 0; i < got.length; i++) if (got[i] != want[i]) d++;
@@ -116,6 +121,11 @@ jobs:
                 if (diff < best) { best = diff; bx = x; by = y; }
               }
               if (bx == 0) return;
+              // Bir raundty tek bir ret basu
+              int now = java.util.Objects.hash(mask, bx, by, java.util.Arrays.hashCode(want));
+              if (now == last && SystemClock.uptimeMillis() - lastTap < 2000) return;
+              last = now;
+              lastTap = SystemClock.uptimeMillis();
               Path path = new Path();
               path.moveTo(bx * full.getWidth() / 1080f, by * full.getHeight() / 2400f);
               dispatchGesture(new GestureDescription.Builder()
