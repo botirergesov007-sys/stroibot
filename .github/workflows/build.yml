@@ -1,0 +1,163 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Write project
+        run: |
+          mkdir -p src/kz/bot res/xml
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kz.bot">
+            <application android:label="San Bot">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Bot" android:exported="false"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter>
+                  <action android:name="android.accessibilityservice.AccessibilityService"/>
+                </intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:canTakeScreenshot="true"/>
+          EOF
+          cat > src/kz/bot/Main.java <<'EOF'
+          package kz.bot;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          public class Main extends Activity {
+            protected void onCreate(Bundle s) {
+              super.onCreate(s);
+              Button b = new Button(this);
+              b.setText("Ruqsat beru: San Bot");
+              b.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+              setContentView(b);
+            }
+          }
+          EOF
+          cat > src/kz/bot/Bot.java <<'EOF'
+          package kz.bot;
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Button;
+
+          public class Bot extends AccessibilityService {
+            final Handler h = new Handler(Looper.getMainLooper());
+            boolean on = false;
+            Button button;
+
+            protected void onServiceConnected() {
+              button = new Button(this);
+              button.setText("START");
+              button.setOnClickListener(v -> {
+                on = !on;
+                button.setText(on ? "STOP" : "START");
+                h.removeCallbacksAndMessages(null);
+                if (on) step();
+              });
+              WindowManager.LayoutParams p = new WindowManager.LayoutParams(-2, -2,
+                  WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+              p.gravity = Gravity.TOP | Gravity.END;
+              p.y = 100;
+              ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(button, p);
+            }
+
+            void step() {
+              if (!on) return;
+              final long t = SystemClock.uptimeMillis();
+              takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                public void onSuccess(ScreenshotResult r) {
+                  Bitmap hw = Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
+                  Bitmap full = hw.copy(Bitmap.Config.ARGB_8888, false);
+                  r.getHardwareBuffer().close();
+                  if (on) play(full);
+                  h.postAtTime(() -> step(), t + 340);
+                }
+                public void onFailure(int code) {
+                  h.postDelayed(() -> step(), 50);
+                }
+              });
+            }
+
+            void play(Bitmap full) {
+              Bitmap s = Bitmap.createScaledBitmap(full, 1080, 2400, true);
+              boolean[] want = shape(s, 470, 735, 610, 835, true);
+              if (want == null) return;
+              int[] xs = {258, 539, 820}, ys = {1033, 1314, 1595};
+              double best = 0.2;
+              int bx = 0, by = 0;
+              for (int y : ys) for (int x : xs) {
+                boolean[] got = shape(s, x - 90, y - 90, x + 90, y + 90, false);
+                if (got == null) continue;
+                int d = 0;
+                for (int i = 0; i < got.length; i++) if (got[i] != want[i]) d++;
+                double diff = (double) d / got.length;
+                if (diff < best) { best = diff; bx = x; by = y; }
+              }
+              if (bx == 0) return;
+              Path path = new Path();
+              path.moveTo(bx * full.getWidth() / 1080f, by * full.getHeight() / 2400f);
+              dispatchGesture(new GestureDescription.Builder()
+                  .addStroke(new GestureDescription.StrokeDescription(path, 0, 10)).build(), null, null);
+            }
+
+            boolean[] shape(Bitmap s, int l, int t, int r, int b, boolean dark) {
+              boolean[][] m = new boolean[b - t][r - l];
+              int x0 = r, y0 = b, x1 = -1, y1 = -1, n = 0;
+              for (int y = 0; y < b - t; y++) for (int x = 0; x < r - l; x++) {
+                int c = s.getPixel(l + x, t + y);
+                int g = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
+                m[y][x] = dark ? g < 90 : g > 200;
+                if (m[y][x]) {
+                  n++;
+                  x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+                  y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+                }
+              }
+              if (n < 100) return null;
+              boolean[] out = new boolean[40 * 60];
+              for (int y = 0; y < 60; y++) for (int x = 0; x < 40; x++)
+                out[y * 40 + x] = m[y0 + y * (y1 - y0 + 1) / 60][x0 + x * (x1 - x0 + 1) / 40];
+              return out;
+            }
+
+            public void onAccessibilityEvent(AccessibilityEvent e) {}
+            public void onInterrupt() {}
+          }
+          EOF
+      - name: Build
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          JAR=$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/android.jar
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml --min-sdk-version 30 --target-sdk-version 33 res.zip
+          mkdir classes
+          javac -source 8 -target 8 -classpath $JAR -d classes src/kz/bot/*.java
+          $BT/d8 --min-api 30 --lib $JAR --output . $(find classes -name '*.class')
+          zip -j base.apk classes.dex
+          $BT/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias a -keyalg RSA -validity 3650 -dname CN=bot
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android --out SanBot.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: SanBot, path: SanBot.apk }
